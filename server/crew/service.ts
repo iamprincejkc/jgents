@@ -230,6 +230,9 @@ export function systemPrompt(agent: CrewAgent, crew: readonly CrewAgent[], compa
     '',
     'How you work with the user:',
     '- Your replies appear in the crew chat as Markdown. Be concise and lead with the result.',
+    '- A simple question gets a short, direct answer: no plan, no handoff, no tour of the crew.',
+    '- Requests may come from voice and be misheard. If one does not make sense (garbled words, a list of names or',
+    '  keywords, the same phrase repeated), do not guess or act: say what you heard and ask the user to repeat it.',
     '- The user is not watching a terminal. When you need a decision, a missing detail or a go-ahead, call the',
     '  mcp__jgents__ask_user tool (it waits for the answer). Do not end a turn with an unanswered question in the',
     '  text when you are blocked, and never use AskUserQuestion.',
@@ -1158,23 +1161,24 @@ export class CrewService {
 const VOICE_PROMPT_MAX = 400;
 
 /**
- * What voice dictation hands Whisper as --prompt: one short sentence per agent, "Ask Palkia about jet, consignee and
- * shipment." Whisper then writes those names and words as spelled instead of the nearest common word ("Paquia",
- * "Kansani"). Short sentences work; a long list (roles, every keyword, many agents) dilutes it, so each agent gets its
- * first three distinct keywords and the company (CEO and departments: plain-English names Whisper already knows) is
- * left out. Whisper weighs the end of the prompt most, so the project agents, whose words are the rare ones, come
- * last. Agents that do not fit in `max` characters are dropped from the front.
+ * What voice dictation hands Whisper as --prompt: a plain list of the crew's names and the rare words of their
+ * projects, "Arceus, Ho-Oh, Giratina, Dialga, IBC, Monalisa, payments, Palkia, Jet, consignee, shipment." Whisper then
+ * writes them as spelled instead of the nearest common word ("Paquia", "Dial got"). A plain list, not sentences: with
+ * "Ask Palkia about …" sentences Whisper copied that shape into unclear clips and invented requests (the transcriber
+ * also redoes a clip without the prompt when the text looks copied from it: looksLikePrompt in dictation/whisper.ts).
+ * Only project agents bring keywords (everyday words like "video" or "research" need no help, and every extra word is
+ * one more to leak); the company (CEO and departments: plain-English names) is left out. Whisper weighs the end of the
+ * prompt most, so the project agents come last; whatever does not fit in `max` characters is dropped from the front.
  */
 export function voicePrompt(agents: readonly CrewAgent[], max = VOICE_PROMPT_MAX): string {
   const rank = (a: CrewAgent) => (a.kind === 'project' || a.kind === 'custom' ? 1 : 0);
-  const and = (w: string[]) => (w.length > 1 ? `${w.slice(0, -1).join(', ')} and ${w.at(-1)}` : w[0]);
   // Compared without spaces, case or a plural ending: "jet logistics" ~ "jetlogistics", "vulnerabilities" ~ "vulnerability".
   const flat = (s: string) =>
     s
       .toLowerCase()
       .replace(/[^\p{L}\p{N}]/gu, '')
       .replace(/(ies|y|es|s)$/, '');
-  const sentences: string[] = [];
+  const groups: string[] = [];
   for (const a of [...agents].filter((x) => x.kind !== 'ceo' && x.kind !== 'department').sort((x, y) => rank(x) - rank(y))) {
     // "jet, jetlogistics, jet logistics" is one word to Whisper: keep the first, skip the ones that contain it.
     const words: string[] = [];
@@ -1190,15 +1194,16 @@ export function voicePrompt(agents: readonly CrewAgent[], max = VOICE_PROMPT_MAX
       }
       return k;
     };
-    for (const k of a.keywords.map((x) => x.trim()).filter((x) => x.length > 1)) {
+    const own = rank(a) ? a.keywords : [];
+    for (const k of own.map((x) => x.trim()).filter((x) => x.length > 1)) {
       if (!words.some((w) => flat(k).includes(flat(w)) || flat(w).includes(flat(k)))) words.push(cased(k));
       if (words.length === 4) break;
     }
-    sentences.push(`Ask ${a.name}${words.length ? ` about ${and(words)}` : ''}.`);
+    groups.push([a.name, ...words].join(', '));
   }
   // Keep the end (project agents): drop from the front until it fits.
-  while (sentences.length && sentences.join(' ').length > max) sentences.shift();
-  return sentences.join(' ');
+  while (groups.length && groups.join(', ').length + 1 > max) groups.shift();
+  return groups.length ? `${groups.join(', ')}.` : '';
 }
 
 export function hintFor(error: string): string {

@@ -149,6 +149,34 @@ function wavSeconds(file: string): number {
   }
 }
 
+const words = (s: string) => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+/**
+ * Does a transcript look made up from the prompt rather than heard? On a quiet or unclear clip Whisper may copy its
+ * prompt, or repeat one sentence over and over ("Ask Isnaia about internet and Twitter." ×3). Suspect when a sentence
+ * of 3+ words repeats, when 4+ words in a row are prompt words, or when most words (with 2+ words) come from the prompt.
+ * A real request that names a few of them ("Tell Dialga to check the Monalisa payments page") passes.
+ */
+export function looksLikePrompt(text: string, prompt: string | undefined): boolean {
+  const sentences = text
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => words(s).join(' '))
+    .filter((s) => s.split(' ').length >= 3);
+  if (new Set(sentences).size < sentences.length) return true;
+  const vocab = new Set(words(prompt ?? ''));
+  const said = words(text);
+  if (!vocab.size || !said.length) return false;
+  let run = 0;
+  let longest = 0;
+  let hits = 0;
+  for (const w of said) {
+    run = vocab.has(w) ? run + 1 : 0;
+    longest = Math.max(longest, run);
+    if (vocab.has(w)) hits++;
+  }
+  return longest >= 4 || (said.length >= 2 && hits / said.length >= 0.6);
+}
+
 /** Transcritor com o whisper-cli; a pasta temporária some no fim, com ou sem erro. */
 /**
  * `vocabulary` gives the --prompt for each transcription (asked anew each time, so a renamed or new agent counts at
@@ -170,11 +198,17 @@ export function createWhisperTranscriber(setup: WhisperSetup, timeoutMs = TRANSC
       const conv = await run(setup.ffmpeg, ['-nostdin', '-loglevel', 'error', '-y', '-i', input, '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', wav], timeoutMs);
       if (!conv.ok) throw new Error(tr('não deu para ler o áudio ({0})', [conv.error]));
       const seconds = wavSeconds(wav);
-      const pass = async (lang: string): Promise<Transcript> => {
-        const out = join(dir, `out-${lang}`);
-        const r = await run(setup.bin, passArgs(setup, wav, out, lang, seconds, availableParallelism(), prompt), timeoutMs);
+      const once = async (lang: string, withPrompt: string | undefined): Promise<Transcript> => {
+        const out = join(dir, `out-${lang}${withPrompt ? '-p' : ''}`);
+        const r = await run(setup.bin, passArgs(setup, wav, out, lang, seconds, availableParallelism(), withPrompt), timeoutMs);
         if (!r.ok) throw new Error(tr('o Whisper falhou ({0})', [r.error]));
         return parseWhisperJson(readFileSync(`${out}.json`, 'utf8'));
+      };
+      // With the crew's names as prompt; if the text looks copied from it, the same pass again without it.
+      const pass = async (lang: string): Promise<Transcript> => {
+        if (!prompt) return once(lang, undefined);
+        const heard = await once(lang, prompt);
+        return looksLikePrompt(heard.text, prompt) ? once(lang, undefined) : heard;
       };
       // One language configured (JGENTS_DICTATION_LANGS=en): no detection pass, half the time.
       if (setup.langs.length === 1) {

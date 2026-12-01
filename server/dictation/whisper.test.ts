@@ -1,6 +1,23 @@
 import { delimiter, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { audioContext, findWhisper, parseWhisperJson, passArgs, threadsFor } from './whisper';
+import { audioContext, findWhisper, looksLikePrompt, parseWhisperJson, passArgs, threadsFor } from './whisper';
+
+describe('looksLikePrompt', () => {
+  const prompt = 'Arceus, Ho-Oh, Giratina, Dialga, IBC, Monalisa, payments, account summary, Palkia, Jet, consignee, shipment, waybill.';
+  it('flags text Whisper made up from the prompt, so the clip is redone without it', () => {
+    // What the CEO received for "what is the weather?" with the old "Ask X about Y" prompt: repeated sentences.
+    expect(looksLikePrompt('Ask Palkia about Video, motion, animation and promo. Ask Palkia about video, motion, animation and promo.', prompt)).toBe(true);
+    expect(looksLikePrompt('Ask Isnaia about internet and Twitter. Ask Isnaia about internet and Twitter.', 'x')).toBe(true);
+    expect(looksLikePrompt('Arceus, Ho-Oh, Giratina, Dialga.', prompt)).toBe(true);
+    expect(looksLikePrompt('Palkia, Jet, consignee, shipment and waybill', prompt)).toBe(true);
+  });
+  it('keeps real requests, also when they name agents', () => {
+    for (const t of ['What is the weather?', 'Tell Dialga to check the Monalisa payments page.', 'Palkia, the waybill export is broken on the shipment screen.', 'Dialga.', '']) {
+      expect(looksLikePrompt(t, prompt)).toBe(false);
+    }
+    expect(looksLikePrompt('Ask Dialga.', undefined)).toBe(false);
+  });
+});
 
 describe('Whisper local', () => {
   it('lê texto e idioma do JSON do whisper-cli, sem marcas de silêncio', () => {

@@ -238,14 +238,12 @@ describe('permissions', () => {
       agent({ id: 'giratina', name: 'Giratina', kind: 'security', role: 'Security tracker', keywords: ['security', 'vulnerability', 'vulnerabilities', 'strix'] }),
       agent({ id: 'palkia', name: 'Palkia', description: 'Everything about Jet Logistics: shipments.', keywords: ['jet', 'jetlogistics', 'jet logistics', 'consignee', 'shipment', 'waybill'] }),
     ];
-    // Company left out; project agents last; duplicates and plurals merged; capitals from the description, not from
-    // the start of a sentence ("Security tracker").
-    expect(voicePrompt(crew)).toBe(
-      'Ask Arceus about question and research. Ask Giratina about security, vulnerability and strix. ' +
-        'Ask Dialga about IBC, Monalisa, payments and account summary. Ask Palkia about Jet, consignee, shipment and waybill.',
-    );
-    // Too long: the first sentences go, the project agents stay.
-    expect(voicePrompt(crew, 120)).toBe('Ask Dialga about IBC, Monalisa, payments and account summary. Ask Palkia about Jet, consignee, shipment and waybill.');
+    // A plain list (no "Ask X about" sentences for Whisper to imitate). Company left out; only project agents bring
+    // keywords, and come last; duplicates and plurals merged; capitals from the description, not a sentence start.
+    expect(voicePrompt(crew)).toBe('Arceus, Giratina, Dialga, IBC, Monalisa, payments, account summary, Palkia, Jet, consignee, shipment, waybill.');
+    // Too long: the front goes, the project agents stay.
+    expect(voicePrompt(crew, 100)).toBe('Dialga, IBC, Monalisa, payments, account summary, Palkia, Jet, consignee, shipment, waybill.');
+    expect(voicePrompt(crew, 50)).toBe('Palkia, Jet, consignee, shipment, waybill.');
     expect(voicePrompt([])).toBe('');
   });
 
