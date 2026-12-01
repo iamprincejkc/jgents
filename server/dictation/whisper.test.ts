@@ -1,6 +1,45 @@
 import { delimiter, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { audioContext, findWhisper, looksLikePrompt, parseWhisperJson, passArgs, threadsFor } from './whisper';
+import { audioContext, findWhisper, isSignOff, looksLikePrompt, MIN_VOICED_MS, parseWhisperJson, passArgs, threadsFor, voicedMs, wavSamples } from './whisper';
+
+describe('nothing said', () => {
+  const tone = (ms: number, amp: number, rate = 16_000) => Int16Array.from({ length: (rate * ms) / 1000 }, (_, i) => Math.round(amp * 32767 * Math.sin(i / 3)));
+  const join2 = (...parts: Int16Array[]) => {
+    const out = new Int16Array(parts.reduce((n, p) => n + p.length, 0));
+    let at = 0;
+    for (const p of parts) {
+      out.set(p, at);
+      at += p.length;
+    }
+    return out;
+  };
+  it('measures the voice in a clip, not the room', () => {
+    expect(voicedMs(new Int16Array(16_000 * 3))).toBe(0);
+    // a steady hum, however loud, is the room
+    expect(voicedMs(tone(3000, 0.2))).toBe(0);
+    // a quiet word over a quiet room
+    expect(voicedMs(join2(tone(1000, 0.001), tone(500, 0.05), tone(1000, 0.001)))).toBeGreaterThanOrEqual(MIN_VOICED_MS);
+    // under the absolute floor is never a voice
+    expect(voicedMs(join2(new Int16Array(16_000), tone(500, 0.0015), new Int16Array(16_000)))).toBe(0);
+  });
+  it('reads the samples after ffmpeg’s extra chunks', () => {
+    const data = Buffer.from(Int16Array.from([1, -2, 3]).buffer);
+    const list = Buffer.from('LIST\u0004\u0000\u0000\u0000abcd', 'binary');
+    const head = Buffer.alloc(12);
+    head.write('RIFFxxxxWAVE', 0, 'binary');
+    const fmt = Buffer.concat([Buffer.from('fmt \u0010\u0000\u0000\u0000', 'binary'), Buffer.alloc(16)]);
+    const dataHead = Buffer.from('data\u0006\u0000\u0000\u0000', 'binary');
+    expect([...wavSamples(Buffer.concat([head, fmt, list, dataHead, data]))]).toEqual([1, -2, 3]);
+  });
+  it('drops the lines Whisper invents on silence', () => {
+    for (const t of ['Thank you for being here.', 'Thank you.', 'Thanks for watching!', 'Thank you so much for watching. Please subscribe.', 'you', 'Subtitles by the Amara.org community']) {
+      expect(isSignOff(t)).toBe(true);
+    }
+    for (const t of ['What is the weather?', 'Thank you, now deploy it.', 'Thanks for fixing the export, Palkia.', 'Ask Dialga to subscribe us to the API.']) {
+      expect(isSignOff(t)).toBe(false);
+    }
+  });
+});
 
 describe('looksLikePrompt', () => {
   const prompt = 'Arceus, Ho-Oh, Giratina, Dialga, IBC, Monalisa, payments, account summary, Palkia, Jet, consignee, shipment, waybill.';

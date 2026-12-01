@@ -149,6 +149,72 @@ function wavSeconds(file: string): number {
   }
 }
 
+/** The samples of a 16-bit PCM WAV (finds the data chunk: ffmpeg may write a LIST chunk before it). */
+export function wavSamples(buf: Buffer): Int16Array {
+  let at = 12;
+  while (at + 8 <= buf.length) {
+    const id = buf.toString('ascii', at, at + 4);
+    const size = buf.readUInt32LE(at + 4);
+    if (id === 'data') {
+      const start = at + 8;
+      const end = Math.min(buf.length, start + size) & ~1;
+      return new Int16Array(buf.buffer.slice(buf.byteOffset + start, buf.byteOffset + end));
+    }
+    at += 8 + size + (size & 1);
+  }
+  return new Int16Array(0);
+}
+
+/** Frames of the speech check. */
+const VOICE_FRAME_MS = 20;
+/** Quieter than this (RMS, about -54 dBFS) is never a voice, whatever the room. */
+const VOICE_FLOOR = 0.002;
+/** A voice is at least this much louder than the clip's quiet parts (6 dB). */
+const VOICE_RATIO = 2;
+/** Less voice than this in a clip: nothing was said (Whisper would invent "Thank you for watching."). */
+export const MIN_VOICED_MS = 200;
+
+/**
+ * How long (ms) the clip is loud like a voice: 20 ms frames above both an absolute floor and twice the clip's quiet
+ * level (its 10th percentile). A clip of silence, a muted or wrong microphone, or a steady hum scores ~0; a spoken
+ * sentence, even quiet or over noise, scores hundreds.
+ */
+export function voicedMs(samples: Int16Array, rate = 16_000): number {
+  const n = Math.max(1, Math.round((rate * VOICE_FRAME_MS) / 1000));
+  const levels: number[] = [];
+  for (let i = 0; i + n <= samples.length; i += n) {
+    let sum = 0;
+    for (let j = i; j < i + n; j++) sum += (samples[j] / 32768) ** 2;
+    levels.push(Math.sqrt(sum / n));
+  }
+  if (!levels.length) return 0;
+  const quiet = [...levels].sort((a, b) => a - b)[Math.floor(levels.length * 0.1)];
+  const gate = Math.max(VOICE_FLOOR, quiet * VOICE_RATIO);
+  return levels.filter((l) => l >= gate).length * VOICE_FRAME_MS;
+}
+
+/**
+ * Lines Whisper makes up on silence or noise (it learned from subtitled videos): "Thank you for watching.", "Thank
+ * you for being here.", "Please subscribe.", "you". A transcript made only of these is dropped. Nothing is lost when it
+ * was real: "thank you" needs no answer.
+ */
+const SIGN_OFFS = [
+  /^(thank you|thanks)( (so|very) much)?( (all|everyone|guys))?( for (watching|listening|being here|your attention|joining( us)?|coming))?$/,
+  /^(please )?(like (and|&) )?subscribe( to (my|the|our) channel)?$/,
+  /^see you (next time|in the next (video|one)|soon)$/,
+  /^(subtitles|captions|transcription|transcribed|translated) by\b.*$/,
+  /^(you|bye|bye bye|goodbye)$/,
+];
+
+export function isSignOff(text: string): boolean {
+  const sentences = text
+    .toLowerCase()
+    .split(/[.!?…]+(?=\s|$)/)
+    .map((s) => s.replace(/[^\p{L}\p{N}&]+/gu, ' ').trim())
+    .filter(Boolean);
+  return sentences.length > 0 && sentences.every((s) => SIGN_OFFS.some((re) => re.test(s)));
+}
+
 const words = (s: string) => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 
 /**
@@ -198,11 +264,15 @@ export function createWhisperTranscriber(setup: WhisperSetup, timeoutMs = TRANSC
       const conv = await run(setup.ffmpeg, ['-nostdin', '-loglevel', 'error', '-y', '-i', input, '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', wav], timeoutMs);
       if (!conv.ok) throw new Error(tr('não deu para ler o áudio ({0})', [conv.error]));
       const seconds = wavSeconds(wav);
+      // No voice in the clip (silence, a muted or wrong microphone, a hum): nothing to transcribe. Whisper would make
+      // up a line ("Thank you for being here.") and it would be sent as a request.
+      if (voicedMs(wavSamples(readFileSync(wav))) < MIN_VOICED_MS) return { text: '', lang: '' };
       const once = async (lang: string, withPrompt: string | undefined): Promise<Transcript> => {
         const out = join(dir, `out-${lang}${withPrompt ? '-p' : ''}`);
         const r = await run(setup.bin, passArgs(setup, wav, out, lang, seconds, availableParallelism(), withPrompt), timeoutMs);
         if (!r.ok) throw new Error(tr('o Whisper falhou ({0})', [r.error]));
-        return parseWhisperJson(readFileSync(`${out}.json`, 'utf8'));
+        const t = parseWhisperJson(readFileSync(`${out}.json`, 'utf8'));
+        return isSignOff(t.text) ? { ...t, text: '' } : t;
       };
       // With the crew's names as prompt; if the text looks copied from it, the same pass again without it.
       const pass = async (lang: string): Promise<Transcript> => {
