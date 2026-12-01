@@ -205,7 +205,14 @@ const spawn = spawnOn
 // Ditado: no Docker quem transcreve é o auxiliar do host; no Node, o servidor, se achar o Whisper local.
 const whisper = config.messages && !config.inDocker ? findWhisper() : undefined;
 const dictation = config.messages
-  ? new DictationService(whisper && !('missing' in whisper) ? { transcriber: createWhisperTranscriber(whisper) } : whisper ? { missing: whisper.missing } : {})
+  ? new DictationService(
+      whisper && !('missing' in whisper)
+        ? // The crew's names and words go to Whisper as a prompt (asked on each clip; the crew is created further down).
+          { transcriber: createWhisperTranscriber(whisper, undefined, () => crew?.voicePrompt()) }
+        : whisper
+          ? { missing: whisper.missing }
+          : {},
+    )
   : undefined;
 const messages = config.messages
   ? new MessageRegistry({

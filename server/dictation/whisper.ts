@@ -114,10 +114,30 @@ export function threadsFor(cores: number): number {
   return Math.max(1, Math.min(8, Math.floor(cores) || 1));
 }
 
-/** One whisper-cli pass: JSON out (-oj) in `out`.json, in `lang` ('auto' detects it). */
-export function passArgs(setup: Pick<WhisperSetup, 'model'>, wav: string, out: string, lang: string, seconds: number, cores: number): string[] {
+/**
+ * One whisper-cli pass: JSON out (-oj) in `out`.json, in `lang` ('auto' detects it). `prompt` (--prompt) is text
+ * Whisper reads as what came before the clip: names in it ("Ask Palkia about consignees.") are heard as written
+ * instead of as the nearest common word ("Paquia", "Kansani").
+ */
+export function passArgs(setup: Pick<WhisperSetup, 'model'>, wav: string, out: string, lang: string, seconds: number, cores: number, prompt?: string): string[] {
   const ctx = audioContext(seconds);
-  return ['-m', setup.model, '-l', lang, '-f', wav, '-nt', '-np', '-oj', '-of', out, '-t', String(threadsFor(cores)), ...(ctx ? ['-ac', String(ctx)] : [])];
+  return [
+    '-m',
+    setup.model,
+    '-l',
+    lang,
+    '-f',
+    wav,
+    '-nt',
+    '-np',
+    '-oj',
+    '-of',
+    out,
+    '-t',
+    String(threadsFor(cores)),
+    ...(ctx ? ['-ac', String(ctx)] : []),
+    ...(prompt?.trim() ? ['--prompt', prompt.trim()] : []),
+  ];
 }
 
 /** Length of a 16 kHz mono 16-bit WAV (what the ffmpeg step writes), from its size. */
@@ -130,8 +150,18 @@ function wavSeconds(file: string): number {
 }
 
 /** Transcritor com o whisper-cli; a pasta temporária some no fim, com ou sem erro. */
-export function createWhisperTranscriber(setup: WhisperSetup, timeoutMs = TRANSCRIBE_TIMEOUT_MS): Transcriber {
+/**
+ * `vocabulary` gives the --prompt for each transcription (asked anew each time, so a renamed or new agent counts at
+ * once); undefined or empty = no prompt.
+ */
+export function createWhisperTranscriber(setup: WhisperSetup, timeoutMs = TRANSCRIBE_TIMEOUT_MS, vocabulary?: () => string | undefined): Transcriber {
   return async (audio) => {
+    let prompt: string | undefined;
+    try {
+      prompt = vocabulary?.();
+    } catch {
+      prompt = undefined;
+    }
     const dir = mkdtempSync(join(tmpdir(), 'jgents-dictation-'));
     try {
       const input = join(dir, 'audio.in');
@@ -142,7 +172,7 @@ export function createWhisperTranscriber(setup: WhisperSetup, timeoutMs = TRANSC
       const seconds = wavSeconds(wav);
       const pass = async (lang: string): Promise<Transcript> => {
         const out = join(dir, `out-${lang}`);
-        const r = await run(setup.bin, passArgs(setup, wav, out, lang, seconds, availableParallelism()), timeoutMs);
+        const r = await run(setup.bin, passArgs(setup, wav, out, lang, seconds, availableParallelism(), prompt), timeoutMs);
         if (!r.ok) throw new Error(tr('o Whisper falhou ({0})', [r.error]));
         return parseWhisperJson(readFileSync(`${out}.json`, 'utf8'));
       };

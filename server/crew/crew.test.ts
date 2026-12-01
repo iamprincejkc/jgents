@@ -10,7 +10,7 @@ import { createCrewHandler } from './http';
 import { defaultAgents, parseAgent } from './roster';
 import { parseRouterAnswer, route, scoreAgents } from './router';
 import { cleanEnv, handleLine, turnArgs } from './runner';
-import { CrewService, ruleAllows, systemPrompt, toolLabel } from './service';
+import { CrewService, ruleAllows, systemPrompt, toolLabel, voicePrompt } from './service';
 
 const BRIDGE = resolve(__dirname, '../../mod/jgents-crew/mcp.mjs');
 
@@ -221,6 +221,32 @@ describe('permissions', () => {
     expect(allowRule('WebFetch', { url: 'x' })).toBe('WebFetch');
     expect(describeTool('Bash', { command: 'ls', description: 'List' })).toEqual({ text: 'Run a command: List', preview: 'ls' });
     expect(toolLabel('mcp__jgents__handoff', { agent: 'palkia' })).toBe('Handed off to @palkia');
+  });
+
+  it('builds the voice prompt that teaches Whisper the crew names', () => {
+    const crew = [
+      agent({ id: 'arceus', name: 'Arceus', kind: 'general', role: 'Concierge', keywords: ['question', 'research'] }),
+      agent({ id: 'ceo', name: 'CEO', kind: 'ceo', keywords: ['company'] }),
+      agent({ id: 'procurement', name: 'Procurement', kind: 'department', keywords: ['buy'] }),
+      agent({
+        id: 'dialga',
+        name: 'Dialga',
+        role: 'IBC Auto: API + UI',
+        description: 'Everything about IBC Auto and the Monalisa UI.',
+        keywords: ['ibc', 'ibcauto', 'ibc auto', 'monalisa', 'payments', 'account summary', 'extra'],
+      }),
+      agent({ id: 'giratina', name: 'Giratina', kind: 'security', role: 'Security tracker', keywords: ['security', 'vulnerability', 'vulnerabilities', 'strix'] }),
+      agent({ id: 'palkia', name: 'Palkia', description: 'Everything about Jet Logistics: shipments.', keywords: ['jet', 'jetlogistics', 'jet logistics', 'consignee', 'shipment', 'waybill'] }),
+    ];
+    // Company left out; project agents last; duplicates and plurals merged; capitals from the description, not from
+    // the start of a sentence ("Security tracker").
+    expect(voicePrompt(crew)).toBe(
+      'Ask Arceus about question and research. Ask Giratina about security, vulnerability and strix. ' +
+        'Ask Dialga about IBC, Monalisa, payments and account summary. Ask Palkia about Jet, consignee, shipment and waybill.',
+    );
+    // Too long: the first sentences go, the project agents stay.
+    expect(voicePrompt(crew, 120)).toBe('Ask Dialga about IBC, Monalisa, payments and account summary. Ask Palkia about Jet, consignee, shipment and waybill.');
+    expect(voicePrompt([])).toBe('');
   });
 
   it('tells each agent who its teammates are', () => {

@@ -62,6 +62,9 @@ describe('Whisper local', () => {
     expect([threadsFor(12), threadsFor(4), threadsFor(1), threadsFor(0)]).toEqual([8, 4, 1, 1]);
     expect(passArgs({ model: 'm.bin' }, 'a.wav', 'out', 'en', 4.2, 12)).toEqual(['-m', 'm.bin', '-l', 'en', '-f', 'a.wav', '-nt', '-np', '-oj', '-of', 'out', '-t', '8', '-ac', '338']);
     expect(passArgs({ model: 'm.bin' }, 'a.wav', 'out', 'auto', 95, 2)).toEqual(['-m', 'm.bin', '-l', 'auto', '-f', 'a.wav', '-nt', '-np', '-oj', '-of', 'out', '-t', '2']);
+    // The crew's names as a prompt; an empty one adds nothing.
+    expect(passArgs({ model: 'm.bin' }, 'a.wav', 'out', 'auto', 95, 2, ' Ask Palkia about Jet. ').slice(-2)).toEqual(['--prompt', 'Ask Palkia about Jet.']);
+    expect(passArgs({ model: 'm.bin' }, 'a.wav', 'out', 'auto', 95, 2, '  ')).not.toContain('--prompt');
   });
 
   it('acha whisper-cli e ffmpeg no PATH (no Windows, os .exe; os scripts .cmd não rodam sem shell)', () => {

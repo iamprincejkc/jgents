@@ -513,6 +513,11 @@ export class CrewService {
     return this.roster.list();
   }
 
+  /** The --prompt voice dictation gives Whisper, so agent names and project words are heard right. */
+  voicePrompt(): string {
+    return voicePrompt(this.roster.list());
+  }
+
   createAgent(raw: unknown): CrewAgent | { error: string } {
     const a = this.roster.create(raw);
     if (!('error' in a)) {
@@ -1150,6 +1155,52 @@ export class CrewService {
 }
 
 /** Turns a raw Claude Code error into something actionable. */
+const VOICE_PROMPT_MAX = 400;
+
+/**
+ * What voice dictation hands Whisper as --prompt: one short sentence per agent, "Ask Palkia about jet, consignee and
+ * shipment." Whisper then writes those names and words as spelled instead of the nearest common word ("Paquia",
+ * "Kansani"). Short sentences work; a long list (roles, every keyword, many agents) dilutes it, so each agent gets its
+ * first three distinct keywords and the company (CEO and departments: plain-English names Whisper already knows) is
+ * left out. Whisper weighs the end of the prompt most, so the project agents, whose words are the rare ones, come
+ * last. Agents that do not fit in `max` characters are dropped from the front.
+ */
+export function voicePrompt(agents: readonly CrewAgent[], max = VOICE_PROMPT_MAX): string {
+  const rank = (a: CrewAgent) => (a.kind === 'project' || a.kind === 'custom' ? 1 : 0);
+  const and = (w: string[]) => (w.length > 1 ? `${w.slice(0, -1).join(', ')} and ${w.at(-1)}` : w[0]);
+  // Compared without spaces, case or a plural ending: "jet logistics" ~ "jetlogistics", "vulnerabilities" ~ "vulnerability".
+  const flat = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]/gu, '')
+      .replace(/(ies|y|es|s)$/, '');
+  const sentences: string[] = [];
+  for (const a of [...agents].filter((x) => x.kind !== 'ceo' && x.kind !== 'department').sort((x, y) => rank(x) - rank(y))) {
+    // "jet, jetlogistics, jet logistics" is one word to Whisper: keep the first, skip the ones that contain it.
+    const words: string[] = [];
+    // Keywords are often typed in lowercase; Whisper copies the prompt's spelling, so take it from the role or the
+    // description when the word is written there ("ibc" → "IBC", "monalisa" → "Monalisa").
+    // A capital that only starts a sentence ("Video studio: …") does not count.
+    const prose = `${a.role}. ${a.description}`;
+    const cased = (k: string) => {
+      const re = new RegExp(`(?<![\\p{L}\\p{N}])${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'giu');
+      for (const m of prose.matchAll(re)) {
+        const sentenceStart = /(^|[.:!?]\s*)$/.test(prose.slice(0, m.index));
+        if (m[0] !== m[0].toLowerCase() && !sentenceStart) return m[0];
+      }
+      return k;
+    };
+    for (const k of a.keywords.map((x) => x.trim()).filter((x) => x.length > 1)) {
+      if (!words.some((w) => flat(k).includes(flat(w)) || flat(w).includes(flat(k)))) words.push(cased(k));
+      if (words.length === 4) break;
+    }
+    sentences.push(`Ask ${a.name}${words.length ? ` about ${and(words)}` : ''}.`);
+  }
+  // Keep the end (project agents): drop from the front until it fits.
+  while (sentences.length && sentences.join(' ').length > max) sentences.shift();
+  return sentences.join(' ');
+}
+
 export function hintFor(error: string): string {
   if (/OAuth|authenticat|log ?in|401|credentials/i.test(error)) {
     return `${error}\n\nClaude Code is not logged in for JGENTS. Open a terminal, run \`claude\`, type \`/login\`, then try again.`;
